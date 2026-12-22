@@ -3,7 +3,11 @@
 Rates are kept as dated schedules so each day's energy is priced with the rates
 that were in effect on that day.
 
-Source: https://www.seattle.gov/city-light/residential-services/billing-information/rates
+Flat rate is Schedule RSC (Residential: City Default); TOU rates are Schedule
+RTC (Residential: City Time-of-Use).
+
+Source: Ordinance 127473 (SCL 2027-2028 Retail Rates), SMC 21.49.030
+https://clerk.seattle.gov/~archives/Ordinances/Ord_127473.pdf
 """
 
 from dataclasses import dataclass
@@ -26,7 +30,6 @@ class RateSchedule:
 
 
 RATE_SCHEDULES: list[RateSchedule] = [
-    # 2026 rates, as published on the City Light residential rates page.
     RateSchedule(
         effective_date=date(2026, 1, 1),
         flat_price_per_kwh=0.1338,
@@ -37,19 +40,28 @@ RATE_SCHEDULES: list[RateSchedule] = [
         },
         base_service_charge_per_day=0.3945,
     ),
-    # 2027 rates: the 2027-2028 rate ordinance (adopted July 2026) raises rates
-    # 9.5% on 2027-01-01. City Light had not published the itemized 2027 tariff
-    # when this was written, so these are the 2026 rates * 1.095 rounded to
-    # 4 places. TODO: replace with the published 2027 values.
     RateSchedule(
         effective_date=date(2027, 1, 1),
-        flat_price_per_kwh=0.1465,
+        flat_price_per_kwh=0.1417,
         tou_price_per_kwh={
-            TouRate.SUPER_OFF_PEAK: 0.0881,
-            TouRate.MID_OFF_PEAK: 0.1543,
-            TouRate.PEAK: 0.1763,
+            TouRate.SUPER_OFF_PEAK: 0.0845,
+            TouRate.MID_OFF_PEAK: 0.1479,
+            TouRate.PEAK: 0.1690,
         },
-        base_service_charge_per_day=0.4320,
+        base_service_charge_per_day=0.5518,
+    ),
+    # The ordinance lists the 2028 RSC base charge as 72.22 cents but RTC, RSS
+    # and RTS as 77.22 cents; 77.22 is used here. It does not affect the
+    # energy cost calculations.
+    RateSchedule(
+        effective_date=date(2028, 1, 1),
+        flat_price_per_kwh=0.1457,
+        tou_price_per_kwh={
+            TouRate.SUPER_OFF_PEAK: 0.0869,
+            TouRate.MID_OFF_PEAK: 0.1521,
+            TouRate.PEAK: 0.1738,
+        },
+        base_service_charge_per_day=0.7722,
     ),
 ]
 
@@ -95,8 +107,8 @@ SUNDAY = 6
 def get_tou_rate(energy_date: date, hour: int) -> TouRate:
     """Returns the TOU period for an hour of the day.
 
-    Sundays have no peak period: 6 a.m. to midnight is mid-peak. Observed
-    holidays are treated the same way by City Light but are not modeled here.
+    Sundays have no peak period: 6 a.m. to midnight is mid-peak. Holidays are
+    treated the same way by the rate schedule but are not modeled here.
     """
     rate = RATE_BY_HOUR_LOOKUP[hour]
     if rate == TouRate.PEAK and energy_date.weekday() == SUNDAY:
