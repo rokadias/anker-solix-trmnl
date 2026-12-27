@@ -7,7 +7,6 @@ import asyncio
 import copy
 from datetime import datetime
 from google.cloud import datastore
-from enum import Enum
 import json
 import math
 import os
@@ -21,6 +20,7 @@ import aiohttp.web
 from anker_solix_api import common
 from anker_solix_api.api.api import AnkerSolixApi
 
+from rates import RateSchedule, TouRate, get_rate_schedule, get_tou_rate
 from repos import HomeEnergyDailyExport, HomeEnergyDailyExportRepo
 
 _LOGGER: logging.Logger = logging.getLogger(__name__)
@@ -36,48 +36,10 @@ def _out(jsondata):
     CONSOLE.info(json.dumps(jsondata, default=str, indent=2))
 
 
-class TouRate(Enum):
-    SUPER_OFF_PEAK = "super_off_peak"
-    MID_OFF_PEAK = "mid_off_peak"
-    PEAK = "peak"
-
-
-FLAT_PRICE_PER_KWH = 0.1338
-
-RATE_COST_PER_KWH_LOOKUP = {
-    TouRate.SUPER_OFF_PEAK: 0.0805,
-    TouRate.MID_OFF_PEAK: 0.1409,
-    TouRate.PEAK: 0.1610,
-}
-
-
-SUPER_OFF_PEAK_HOURS = [[0, 5]]
-MID_OFF_PEAK_HOURS = [[6, 16], [21, 23]]
-PEAK_HOURS = [[17, 20]]
-
-
-RATE_BY_HOUR_LOOKUP = (
-    {
-        i: TouRate.SUPER_OFF_PEAK
-        for rate_arr in SUPER_OFF_PEAK_HOURS
-        for i in range(rate_arr[0], rate_arr[1] + 1)
-    }
-    | {
-        i: TouRate.MID_OFF_PEAK
-        for rate_arr in MID_OFF_PEAK_HOURS
-        for i in range(rate_arr[0], rate_arr[1] + 1)
-    }
-    | {
-        i: TouRate.PEAK
-        for rate_arr in PEAK_HOURS
-        for i in range(rate_arr[0], rate_arr[1] + 1)
-    }
-)
-
 TIMING_PATTERN = re.compile(r"(?P<hour>\d{2}):(?P<minute>\d{2})")
 
 
-async def get_cost(myapi, anker_data) -> float:
+async def get_cost(myapi, anker_data, rate_schedule: RateSchedule) -> float:
     cost_date = datetime.strptime(anker_data["date"], "%Y-%m-%d")
 
     stats = await myapi.powerpanelApi.energy_statistics(
@@ -105,7 +67,8 @@ async def get_cost(myapi, anker_data) -> float:
 
     total_cost = round(
         math.fsum(
-            RATE_COST_PER_KWH_LOOKUP[RATE_BY_HOUR_LOOKUP[h]] * energy_delivered
+            rate_schedule.tou_price_per_kwh[get_tou_rate(cost_date.date(), h)]
+            * energy_delivered
             for [h, energy_delivered] in results.items()
         ),
         2,
@@ -119,8 +82,13 @@ async def update_repo(myapi, anker_data) -> HomeEnergyDailyExport:
     grid_to_home = float(anker_data["grid_to_home"])
     battery_to_home = float(anker_data["battery_to_home"])
 
-    value_of_energy_consumed = (grid_to_home + battery_to_home) * FLAT_PRICE_PER_KWH
-    cost_of_energy_consumed = await get_cost(myapi, anker_data)
+    energy_date = datetime.strptime(anker_data["date"], "%Y-%m-%d").date()
+    rate_schedule = get_rate_schedule(energy_date)
+
+    value_of_energy_consumed = (
+        grid_to_home + battery_to_home
+    ) * rate_schedule.flat_price_per_kwh
+    cost_of_energy_consumed = await get_cost(myapi, anker_data, rate_schedule)
 
     entity = HomeEnergyDailyExport(
         energy_date=anker_data["date"],
@@ -128,9 +96,11 @@ async def update_repo(myapi, anker_data) -> HomeEnergyDailyExport:
         grid_to_home=grid_to_home,
         battery_to_home=battery_to_home,
         solar_production=float(anker_data["solar_production"]),
-        fixed_price_per_kwh=FLAT_PRICE_PER_KWH,
+        fixed_price_per_kwh=rate_schedule.flat_price_per_kwh,
         value_of_energy_consumed=value_of_energy_consumed,
-        super_off_peak_price_per_kwh=RATE_COST_PER_KWH_LOOKUP[TouRate.SUPER_OFF_PEAK],
+        super_off_peak_price_per_kwh=rate_schedule.tou_price_per_kwh[
+            TouRate.SUPER_OFF_PEAK
+        ],
         cost_of_energy_consumed=cost_of_energy_consumed,
     )
 
